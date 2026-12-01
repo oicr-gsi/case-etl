@@ -29,6 +29,7 @@ dependencies = [
     { name = "pymysql" },
     { name = "qc-etl" },
     { name = "requests" },
+    { name = "sqlalchemy" },
 ]
 
 [package.dev-dependencies]
@@ -44,6 +45,7 @@ requires-dist = [
     { name = "pymysql" },
     { name = "qc-etl", git = "https://github.com/oicr-gsi/qc-etl.git?tag=v1.50" },
     { name = "requests" },
+    { name = "sqlalchemy" },
 ]
 
 [package.metadata.requires-dev]

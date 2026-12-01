@@ -25,6 +25,8 @@ qcetl_conflicting_values = Gauge("qc_etl_conflicting_values",
         "Number of samples for which inconsistent merged LIMS IDs were found in QC-ETL",
         ["cache", "table", "lims_id"],
         registry=_registry)
+signoff_failures = Gauge("signoff_failures",
+        "Number of signoffs that failed to save, either in the metrics DB or MISO")
 
 def push(prometheus_url, environment):
     push_to_gateway(prometheus_url, job="case-etl", registry=_registry,

@@ -1,22 +1,34 @@
+import logging
+import processes.app_metrics as app_metrics
+import utils.metrics_db as metrics_db
+import utils.miso as miso
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
 from model.pinery import MetricLevel, PreprocessedPinerySample, PreprocessedRun
 from processes.turnaround_time import parse_date
+from utils.metrics_db import RunWithSamples
 
 _QC_STATE_PENDING = "Not Ready"
 _QC_STATE_FAILED = "Failed"
 _QC_STATE_PASSED = "Ready"
+
+_QC_REASON_PASSED = "Passed"
+_QC_REASON_TOPUP = "Top-up Required"
+_QC_REASON_FAILED = "Failed"
+
+_AUTOVERIFICATION_USERNAME = "Autoverification"
 
 class AutoverificationMode(StrEnum):
     DISABLED = "disabled"
     DRY_RUN = "dry-run"
     ENABLED = "enabled"
 
+
 @dataclass
 class Decisions:
-    passed_runs: list[PreprocessedRun] = field(default_factory=list)
-    failed_runs: list[PreprocessedRun] = field(default_factory=list)
+    passed_runs: list[RunWithSamples] = field(default_factory=list)
+    failed_runs: list[RunWithSamples] = field(default_factory=list)
     passed_samples: list[PreprocessedPinerySample] = field(default_factory=list)
     topup_samples: list[PreprocessedPinerySample] = field(default_factory=list)
     failed_samples: list[PreprocessedPinerySample] = field(default_factory=list)
@@ -24,12 +36,13 @@ class Decisions:
 
 def autoverify_runs(mode: AutoverificationMode, start_date: date,
         runs_by_id: dict[int, PreprocessedRun], sample_ids_by_run: dict[int, set[str]],
-        samples_by_id: dict[str, PreprocessedPinerySample]):
+        samples_by_id: dict[str, PreprocessedPinerySample], data_output_directory: str,
+        miso_url: str = None, miso_key: str = None):
     if mode == AutoverificationMode.DISABLED:
         return
     print("Beginning autoverification")
     decisions = _make_decisions(start_date, runs_by_id, sample_ids_by_run, samples_by_id)
-    _process_signoffs(mode, decisions, runs_by_id)
+    _process_signoffs(mode, decisions, runs_by_id, data_output_directory, miso_url, miso_key)
 
 
 def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
@@ -49,6 +62,7 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
             continue
 
         run_signoff_needed = run.qc_state == _QC_STATE_PENDING
+        run_samples_with_metrics = []
         run_metrics_available = False
         run_values_missing = False
         run_metrics_failing = False
@@ -65,6 +79,8 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
             # skip if neither sample nor run needs signoff
             if not sample_signoff_needed and not run_signoff_needed:
                 continue
+            # only useful if run is being signed off and sample has metrics
+            run_samples_with_metrics.append(sample)
             sample_run_metrics_available = False
             sample_metrics_available = False
             sample_values_missing = False
@@ -108,10 +124,10 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
                 continue
             # sign off run and skip runlibs if run is failing
             if run_metrics_failing:
-                decisions.failed_runs.append(run)
+                decisions.failed_runs.append(RunWithSamples(run, run_samples_with_metrics))
                 continue
             # run is passed - apply all signoff decisions
-            decisions.passed_runs.append(run)
+            decisions.passed_runs.append(RunWithSamples(run, run_samples_with_metrics))
             decisions.passed_samples.extend(signoff_passed_run_samples)
             decisions.topup_samples.extend(signoff_topup_run_samples)
             decisions.failed_samples.extend(signoff_failed_run_samples)
@@ -123,13 +139,15 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
     return decisions
 
 def _process_signoffs(mode: AutoverificationMode, decisions: Decisions,
-        runs_by_id: dict[int, PreprocessedRun]):
+        runs_by_id: dict[int, PreprocessedRun], data_output_directory: str, miso_url: str = None,
+        miso_key: str = None):
     match mode:
         case AutoverificationMode.DRY_RUN:
             _log_all_signoffs(decisions, runs_by_id)
+        case AutoverificationMode.ENABLED:
+            _post_all_signoffs(decisions, runs_by_id, data_output_directory, miso_url, miso_key)
         case _:
-            # enabled mode not yet implemented
-            # if disabled, we shouldn't havee gotten this far
+            # if disabled, we shouldn't have gotten this far
             raise ValueError(f"Unexpected Autoverification mode: {mode}")
 
 def _log_all_signoffs(decisions: Decisions, runs_by_id: dict[int, PreprocessedRun]):
@@ -149,8 +167,9 @@ def _log_all_signoffs(decisions: Decisions, runs_by_id: dict[int, PreprocessedRu
             sample = sample_signoff['sample']
             print(f"  * Sample {sample.oicr_internal_name} (L{sample.sequencing_lane}): {sample_signoff["status"]}")
 
-def _organize_runs(signoffs_by_run_id: dict[int, dict], runs: list[PreprocessedRun], status: str):
-    for run in runs:
+def _organize_runs(signoffs_by_run_id: dict[int, dict], runs: list[RunWithSamples], status: str):
+    for run_with_samples in runs:
+        run = run_with_samples.run
         signoffs_by_run_id[run.id] = {
             "run": run,
             "status": status,
@@ -196,3 +215,63 @@ def _any_related_still_pending(sample, sample_ids, samples_by_id, signoff_passed
                 and other not in signoff_failed_run_samples):
             return True
     return False
+
+"""
+1. record metrics to database
+2. post signoff to MISO
+3. update output sample
+"""
+def _post_all_signoffs(decisions: Decisions, runs_by_id: dict[int, PreprocessedRun],
+        data_output_directory: str, miso_url: str, miso_key: str):
+    metrics_db.init(data_output_directory)
+    for run_with_samples in decisions.passed_runs:
+        _post_run_signoff(miso_url, miso_key, run_with_samples, True)
+    for run_with_samples in decisions.failed_runs:
+        _post_run_signoff(miso_url, miso_key, run_with_samples, False)
+
+    run_library_signoffs = []
+    for sample in decisions.passed_samples:
+        run_library_signoffs.append(miso.make_run_library_qc(sample, _QC_REASON_PASSED))
+    for sample in decisions.topup_samples:
+        run_library_signoffs.append(miso.make_run_library_qc(sample, _QC_REASON_TOPUP))
+    for sample in decisions.failed_samples:
+        run_library_signoffs.append(miso.make_run_library_qc(sample, _QC_REASON_FAILED))
+
+    if run_library_signoffs:
+        try:
+            metrics_db.record_sample_signoffs(decisions.passed_samples, _QC_REASON_PASSED,
+                    runs_by_id)
+            metrics_db.record_sample_signoffs(decisions.topup_samples, _QC_REASON_TOPUP,
+                    runs_by_id)
+            metrics_db.record_sample_signoffs(decisions.failed_samples, _QC_REASON_FAILED,
+                    runs_by_id)
+            miso.post_run_library_qc(miso_url, miso_key, run_library_signoffs)
+            for sample in decisions.passed_samples:
+                _mark_run_library_signoff(sample, _QC_STATE_PASSED, _QC_REASON_PASSED)
+            for sample in decisions.topup_samples:
+                _mark_run_library_signoff(sample, _QC_STATE_PENDING, _QC_REASON_TOPUP)
+            for sample in decisions.failed_samples:
+                _mark_run_library_signoff(sample, _QC_STATE_FAILED, _QC_REASON_FAILED)
+        except Exception:
+            app_metrics.signoff_failures.inc(len(run_library_signoffs))
+            logging.warning("Bulk run-library signoff failed", exc_info=True)
+
+
+def _post_run_signoff(miso_url: str, miso_key: str, run_with_samples: RunWithSamples,
+        qc_passed: bool):
+    try:
+        metrics_db.record_run_signoff(run_with_samples, qc_passed)
+        run = run_with_samples.run
+        miso.post_run_qc(miso_url, miso_key, run.id, qc_passed)
+        run.qc_state = _QC_STATE_PASSED if qc_passed else _QC_STATE_FAILED
+        run.qc_date = date.today().isoformat()
+        run.qc_user = _AUTOVERIFICATION_USERNAME
+    except Exception:
+        app_metrics.signoff_failures.inc()
+        logging.warning("Run signoff failed: %s", run_with_samples.run.name, exc_info=True)
+
+def _mark_run_library_signoff(sample: PreprocessedPinerySample, qc_state: str, qc_reason: str):
+    sample.qc_state = qc_state
+    sample.qc_reason = qc_reason
+    sample.qc_date = date.today().isoformat()
+    sample.qc_user = _AUTOVERIFICATION_USERNAME
