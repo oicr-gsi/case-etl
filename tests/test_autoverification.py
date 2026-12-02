@@ -1,7 +1,7 @@
 from datetime import date
 from unittest.mock import patch
 from model.pinery import MetricLevel, PreprocessedPinerySample, PreprocessedRun, QcableType, SampleMetric, ThresholdType
-from processes.autoverification import AutoverificationMode, Decisions, _make_decisions, autoverify_runs
+from processes.autoverification import AutoverificationMode, Decisions, _are_merge_samples, _make_decisions, autoverify_runs
 
 
 def test_abort_if_disabled():
@@ -390,6 +390,150 @@ def test_top_up_insufficient_with_failing_metric():
     assert sample in decisions.failed_samples
     assert len(decisions.topup_samples) == 0
 
+def test_related_both_insufficient():
+    # mark top-up required if only a top-up metric is failing
+    run = make_run(1)
+    run.qc_state = "Ready"
+    sample1 = make_sample(1, 1, 1)
+    sample1.group_id = None
+    add_metric(sample1, 1, MetricLevel.RUN, True)
+    add_metric(sample1, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample1, 3, MetricLevel.SAMPLE, False, top_up=True)
+    sample2 = make_sample(1, 1, 2)
+    sample2.group_id = None
+    add_metric(sample2, 1, MetricLevel.RUN, True)
+    add_metric(sample2, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample2, 3, MetricLevel.SAMPLE, False, top_up=True)
+    assert _are_merge_samples(sample1, sample2)
+
+    decisions = get_decisions(run, [sample1, sample2])
+    assert len(decisions.passed_runs) == 0
+    assert len(decisions.failed_runs) == 0
+    assert len(decisions.passed_samples) == 0
+    assert len(decisions.failed_samples) == 0
+    assert len(decisions.topup_samples) == 2
+    assert sample1 in decisions.topup_samples
+    assert sample2 in decisions.topup_samples
+
+def test_topup_not_affected_by_unrelated():
+    run = make_run(1)
+    run.qc_state = "Ready"
+    sample1 = make_sample(1, 1, 1)
+    add_metric(sample1, 1, MetricLevel.RUN, True)
+    add_metric(sample1, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample1, 3, MetricLevel.SAMPLE, False, top_up=True)
+    sample2 = make_sample(1, 1, 2)
+    add_metric(sample2, 1, MetricLevel.RUN, True)
+    add_metric(sample2, 2, MetricLevel.SAMPLE, None)
+    add_metric(sample2, 3, MetricLevel.SAMPLE, None, top_up=True)
+    assert not _are_merge_samples(sample1, sample2)
+
+    decisions = get_decisions(run, [sample1, sample2])
+    assert len(decisions.passed_runs) == 0
+    assert len(decisions.failed_runs) == 0
+    assert len(decisions.passed_samples) == 0
+    assert len(decisions.failed_samples) == 0
+    assert len(decisions.topup_samples) == 1
+    assert sample1 in decisions.topup_samples
+
+def test_related_one_insufficient_one_pending():
+    # don't mark top-up required if there is a related run-library still pending
+    run = make_run(1)
+    run.qc_state = "Ready"
+    sample1 = make_sample(1, 1, 1)
+    sample1.group_id = None
+    add_metric(sample1, 1, MetricLevel.RUN, True)
+    add_metric(sample1, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample1, 3, MetricLevel.SAMPLE, False, top_up=True)
+    sample2 = make_sample(1, 1, 2)
+    sample2.group_id = None
+    add_metric(sample2, 1, MetricLevel.RUN, True)
+    add_metric(sample2, 2, MetricLevel.SAMPLE, None)
+    add_metric(sample2, 3, MetricLevel.SAMPLE, None, top_up=True)
+    assert _are_merge_samples(sample1, sample2)
+
+    decisions = get_decisions(run, [sample1, sample2])
+    assert len(decisions.passed_runs) == 0
+    assert len(decisions.failed_runs) == 0
+    assert len(decisions.passed_samples) == 0
+    assert len(decisions.failed_samples) == 0
+    assert len(decisions.topup_samples) == 0
+
+def test_related_one_insufficient_one_failed():
+    # can mark top-up required if related run-libraries are being signed off too
+    run = make_run(1)
+    run.qc_state = "Ready"
+    sample1 = make_sample(1, 1, 1)
+    sample1.group_id = None
+    add_metric(sample1, 1, MetricLevel.RUN, True)
+    add_metric(sample1, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample1, 3, MetricLevel.SAMPLE, False, top_up=True)
+    sample2 = make_sample(1, 1, 2)
+    sample2.group_id = None
+    add_metric(sample2, 1, MetricLevel.RUN, True)
+    add_metric(sample2, 2, MetricLevel.SAMPLE, False)
+    add_metric(sample2, 3, MetricLevel.SAMPLE, False, top_up=True)
+    assert _are_merge_samples(sample1, sample2)
+
+    decisions = get_decisions(run, [sample1, sample2])
+    assert len(decisions.passed_runs) == 0
+    assert len(decisions.failed_runs) == 0
+    assert len(decisions.passed_samples) == 0
+    assert len(decisions.failed_samples) == 1
+    assert sample2 in decisions.failed_samples
+    assert len(decisions.topup_samples) == 1
+    assert sample1 in decisions.topup_samples
+
+def test_related_one_insufficient_one_pre_failed():
+    # can mark top-up required if related run-libraries are already signed off too
+    run = make_run(1)
+    run.qc_state = "Ready"
+    sample1 = make_sample(1, 1, 1)
+    sample1.group_id = None
+    add_metric(sample1, 1, MetricLevel.RUN, True)
+    add_metric(sample1, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample1, 3, MetricLevel.SAMPLE, False, top_up=True)
+    sample2 = make_sample(1, 1, 2)
+    sample2.group_id = None
+    sample2.qc_state = "Failed"
+    add_metric(sample2, 1, MetricLevel.RUN, True)
+    add_metric(sample2, 2, MetricLevel.SAMPLE, False)
+    add_metric(sample2, 3, MetricLevel.SAMPLE, False, top_up=True)
+    assert _are_merge_samples(sample1, sample2)
+
+    decisions = get_decisions(run, [sample1, sample2])
+    assert len(decisions.passed_runs) == 0
+    assert len(decisions.failed_runs) == 0
+    assert len(decisions.passed_samples) == 0
+    assert len(decisions.failed_samples) == 0
+    assert len(decisions.topup_samples) == 1
+    assert sample1 in decisions.topup_samples
+
+def test_related_one_insufficient_one_passed():
+    # can mark top-up required if related run-libraries are being signed off too
+    # unlikely scenario: maybe they're in different assays and one doesn't have the top-up metric
+    run = make_run(1)
+    run.qc_state = "Ready"
+    sample1 = make_sample(1, 1, 1)
+    sample1.group_id = None
+    add_metric(sample1, 1, MetricLevel.RUN, True)
+    add_metric(sample1, 2, MetricLevel.SAMPLE, True)
+    add_metric(sample1, 3, MetricLevel.SAMPLE, False, top_up=True)
+    sample2 = make_sample(1, 1, 2)
+    sample2.group_id = None
+    add_metric(sample2, 1, MetricLevel.RUN, True)
+    add_metric(sample2, 2, MetricLevel.SAMPLE, True)
+    assert _are_merge_samples(sample1, sample2)
+
+    decisions = get_decisions(run, [sample1, sample2])
+    assert len(decisions.passed_runs) == 0
+    assert len(decisions.failed_runs) == 0
+    assert len(decisions.passed_samples) == 1
+    assert sample2 in decisions.passed_samples
+    assert len(decisions.failed_samples) == 0
+    assert len(decisions.topup_samples) == 1
+    assert sample1 in decisions.topup_samples
+
 def test_preliminary_passing_metric():
     # never sign off a sample if there is any preliminary value
     run = make_run(1)
@@ -422,6 +566,33 @@ def test_preliminary_failing_metric():
     assert len(decisions.failed_samples) == 0
     assert len(decisions.topup_samples) == 0
 
+def test_are_merge_samples():
+    sample1 = make_sample(1, 1, 1)
+    sample1.group_id = "1"
+    sample2 = make_sample(1, 1, 2)
+    assert not _are_merge_samples(sample1, sample2)
+    sample2.group_id = sample1.group_id
+    assert _are_merge_samples(sample1, sample2)
+    sample2.donor_id = "Changed"
+    assert not _are_merge_samples(sample1, sample2)
+    sample2.donor_id = sample1.donor_id
+    assert _are_merge_samples(sample1, sample2)
+    sample2.tissue_origin = "Changed"
+    assert not _are_merge_samples(sample1, sample2)
+    sample2.tissue_origin = sample1.tissue_origin
+    assert _are_merge_samples(sample1, sample2)
+    sample2.tissue_type = "Changed"
+    assert not _are_merge_samples(sample1, sample2)
+    sample2.tissue_type = sample1.tissue_type
+    assert _are_merge_samples(sample1, sample2)
+    sample2.timepoint = "Changed"
+    assert not _are_merge_samples(sample1, sample2)
+    sample2.timepoint = sample1.timepoint
+    assert _are_merge_samples(sample1, sample2)
+    sample2.library_design = "Changed"
+    assert not _are_merge_samples(sample1, sample2)
+    sample2.library_design = sample1.library_design
+    assert _are_merge_samples(sample1, sample2)
     
 def get_decisions(run: PreprocessedRun, samples: list[PreprocessedPinerySample]) -> Decisions:
     runs_by_id, sample_ids_by_run, samples_by_id = arrange_run_and_samples(run, samples)
@@ -459,8 +630,9 @@ def make_run(run_id: int) -> PreprocessedRun:
     )
 
 def make_sample(run_id: int, lane_number: int, sample_number: int) -> PreprocessedPinerySample:
+    sample_id = f"{run_id}_{lane_number}_LDI{sample_number}"
     return PreprocessedPinerySample(
-        sample_id=f"{run_id}_{lane_number}_LDI{sample_number}",
+        sample_id=sample_id,
         donor_id="PROJ_0001",
         parent_id=None,
         child_ids=[],
@@ -468,14 +640,14 @@ def make_sample(run_id: int, lane_number: int, sample_number: int) -> Preprocess
         oicr_internal_name=f"PROJ_0001_{sample_number}",
         external_name=None,
         tissue_material=None,
-        tissue_origin=None,
-        tissue_type=None,
+        tissue_origin="Pa",
+        tissue_type="P",
         purity=None,
         collapsed_coverage=None,
-        timepoint=None,
+        timepoint="One",
         secondary_id=None,
         nucleic_acid_type=None,
-        library_design=None,
+        library_design="WG",
         library_kit=None,
         library_size=None,
         barcodes=None,
@@ -485,7 +657,7 @@ def make_sample(run_id: int, lane_number: int, sample_number: int) -> Preprocess
         volume=None,
         concentration=None,
         concentration_units=None,
-        group_id=None,
+        group_id=sample_id, # this is to prevent merging by default
         dv200=None,
         tumour_content=None,
         sequencing_type=None,

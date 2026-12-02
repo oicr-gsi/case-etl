@@ -61,8 +61,7 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
             if not sample.metrics:
                 continue
             # need to check qc_reason too in-case of top-up
-            sample_signoff_needed = (sample.qc_state == _QC_STATE_PENDING
-                    and sample.qc_reason == _QC_STATE_PENDING)
+            sample_signoff_needed = _sample_signoff_needed(sample)
             # skip if neither sample nor run needs signoff
             if not sample_signoff_needed and not run_signoff_needed:
                 continue
@@ -97,6 +96,12 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
                 else:
                     signoff_passed_run_samples.append(sample)
 
+        # Don't mark top-up required if there are related run-libraries still pending
+        signoff_topup_run_samples = [x for x in signoff_topup_run_samples
+                if not _any_related_still_pending(x, sample_ids, samples_by_id,
+                        signoff_passed_run_samples, signoff_topup_run_samples,
+                        signoff_failed_run_samples)]
+
         if run_signoff_needed:
             # skip all if run isn't ready for signoff
             if not run_metrics_available or run_values_missing:
@@ -117,7 +122,6 @@ def _make_decisions(start_date: date, runs_by_id: dict[int, PreprocessedRun],
             decisions.failed_samples.extend(signoff_failed_run_samples)
     return decisions
 
-
 def _process_signoffs(mode: AutoverificationMode, decisions: Decisions,
         runs_by_id: dict[int, PreprocessedRun]):
     match mode:
@@ -127,7 +131,6 @@ def _process_signoffs(mode: AutoverificationMode, decisions: Decisions,
             # enabled mode not yet implemented
             # if disabled, we shouldn't havee gotten this far
             raise ValueError(f"Unexpected Autoverification mode: {mode}")
-
 
 def _log_all_signoffs(decisions: Decisions, runs_by_id: dict[int, PreprocessedRun]):
     print("AUTOVERIFICATION DECISIONS")
@@ -168,3 +171,28 @@ def _organize_samples(signoffs_by_run_id: dict[int, dict], samples: list[Preproc
             "sample": sample,
             "status": status
         })
+
+def _are_merge_samples(sample: PreprocessedPinerySample, other: PreprocessedPinerySample) -> bool:
+    return (sample.donor_id == other.donor_id
+            and sample.tissue_origin == other.tissue_origin
+            and sample.tissue_type == other.tissue_type
+            and sample.timepoint == other.timepoint
+            and sample.library_design == other.library_design
+            and sample.group_id == other.group_id)
+
+def _sample_signoff_needed(sample: PreprocessedPinerySample) -> bool:
+    return (sample.qc_state == _QC_STATE_PENDING and sample.qc_reason == _QC_STATE_PENDING)
+
+def _any_related_still_pending(sample, sample_ids, samples_by_id, signoff_passed_run_samples,
+        signoff_topup_run_samples, signoff_failed_run_samples) -> bool:
+    for other_id in sample_ids:
+        if other_id == sample.sample_id:
+            continue
+        other = samples_by_id[other_id]
+        if (_are_merge_samples(sample, other)
+                and _sample_signoff_needed(other)
+                and other not in signoff_passed_run_samples
+                and other not in signoff_topup_run_samples
+                and other not in signoff_failed_run_samples):
+            return True
+    return False
