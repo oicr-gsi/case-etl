@@ -145,6 +145,9 @@ def _build_execution_plan(
     )
 
     for sample in samples:
+        # QC-ETL only has metrics for run-libraries
+        if sample.sequencing_run_id is None:
+            continue
         for metric in sample.metrics.values():
             definition = _find_metric_definition(metric.name, sample.library_design,
                     sample.qcable_type, metric_definitions)

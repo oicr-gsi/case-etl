@@ -340,6 +340,9 @@ def generate_missing_library_qualifications(preprocessed_samples: Dict[str, Prep
             library_qualification.sample_id += '_clone'
             library_qualification.parent_id = library_preparation.sample_id
             library_qualification.qcable_type = QcableType.LIBRARY_QUALIFICATION
+            # The clone isn't output, and the aliquot has one sign-off for both gates, so share
+            # the metrics to show both gates' metrics on the aliquot
+            library_qualification.metrics = library_preparation.metrics
             library_preparation.child_ids = [library_qualification.sample_id]
             preprocessed_samples[library_qualification.sample_id] = library_qualification
 
