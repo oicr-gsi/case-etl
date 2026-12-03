@@ -145,10 +145,8 @@ def _build_execution_plan(
     )
 
     for sample in samples:
-        # QC-ETL only provides library qualification and full-depth sequencing metrics. Other
-        # gates' metric values come from MISO sample fields
-        if sample.qcable_type not in (QcableType.LIBRARY_QUALIFICATION,
-                QcableType.FULL_DEPTH_SEQUENCING):
+        # QC-ETL only has metrics for run-libraries
+        if sample.sequencing_run_id is None:
             continue
         for metric in sample.metrics.values():
             definition = _find_metric_definition(metric.name, sample.library_design,

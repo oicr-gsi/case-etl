@@ -19,7 +19,7 @@ from processes.qcetl_extract import add_qcetl_data
 from processes.pinery_extract import get_pinery_samples
 from processes.preprocess import (preprocess_assays, preprocess_requisitions, preprocess_runs,
         preprocess_samples)
-from processes.sample_metrics import add_metrics_from_assay, add_sample_field_metrics
+from processes.sample_metrics import add_metrics_from_assay
 from typing import Dict, List, Set
 from processes.miso_db_extract import add_runscanner_data, add_transfer_data, connect_db
 from processes.turnaround_time import calculate_turnaround_times, date_range_inclusive, parse_date
@@ -226,7 +226,7 @@ def add_case_sample(case: PreprocessedCase, sample: PreprocessedPinerySample, su
         if not sample in case.receipts:
             case.receipts.append(sample)
         if not supplemental:
-            add_sample_field_metrics(sample, output_assays_by_id.get(case.assay_id))
+            add_metrics_from_assay(sample, output_assays_by_id.get(case.assay_id), QcableType.RECEIPT_INSPECTION, None)
     else:
         inclusion_count = 0
         for test in case.assay_tests:
@@ -268,11 +268,11 @@ def add_case_sample(case: PreprocessedCase, sample: PreprocessedPinerySample, su
                 if sample.qcable_type == QcableType.EXTRACTION:
                     test.extractions.append(sample)
                     if not supplemental:
-                        add_sample_field_metrics(sample, output_assays_by_id.get(case.assay_id))
+                        add_metrics_from_assay(sample, output_assays_by_id.get(case.assay_id), QcableType.EXTRACTION, None)
                 elif sample.qcable_type == QcableType.LIBRARY_PREPARATION:
                     test.library_preparations.append(sample)
                     if not supplemental:
-                        add_sample_field_metrics(sample, output_assays_by_id.get(case.assay_id))
+                        add_metrics_from_assay(sample, output_assays_by_id.get(case.assay_id), QcableType.LIBRARY_PREPARATION, None)
                 elif sample.qcable_type == QcableType.LIBRARY_QUALIFICATION:
                     test.library_qualifications.append(sample)
                     if not supplemental:
@@ -805,8 +805,11 @@ for case in output_cases:
                 for child in children:
                     child.assay_ids.add(assay_id)
                 assay = output_assays_by_id.get(assay_id)
+                if assay is None:
+                    continue
                 for sample in [receipt] + children:
-                    add_sample_field_metrics(sample, assay)
+                    if sample.sequencing_run_id is None:
+                        add_metrics_from_assay(sample, assay, sample.qcable_type, None)
 
 omitted_samples = [x for x in preprocessed_samples.values()
         if x.qcable_type == QcableType.RECEIPT_INSPECTION
