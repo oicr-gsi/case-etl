@@ -506,7 +506,7 @@ def missing_or_equal(value1, value2):
 
 
 
-def read_nabu_key_file(filename):
+def read_secret_file(filename):
     with open(filename, 'r') as f:
         # It's assumed the file contains a single line, with the key
         return f.read().strip()
@@ -698,9 +698,17 @@ argparser.add_argument("--autoverify-mode",
                        help="Automatically mark QC for runs and run-libraries")
 argparser.add_argument("--autoverify-start-date",
                        type=date.fromisoformat,
-                       help="Autoverification will not mark QC on any sequencing completed before this date (YYYY-MM-DD)")
+                       help="Autoverification will not mark QC on any sequencing completed before "
+                       + "this date (YYYY-MM-DD)")
 argparser.add_argument("--autoverify-enable-file",
-                       help="This file must exist for autoverification to proceed. Required if autoverification-mode is 'enabled'")
+                       help="This file must exist for autoverification to proceed. Required if "
+                       + "autoverification-mode is 'enabled'")
+argparser.add_argument("--miso-url",
+                       help="Base URL of MISO instance for autoverification signoffs. Required if "
+                       + "autoverification-mode is 'enabled'")
+argparser.add_argument("--miso-key-file",
+                       help="File containing MISO API key for recording autoverification signoffs. "
+                       + "Required if autoverification-mode is 'enabled'")
 
 args = argparser.parse_args()
 pinery_url = args.pinery_url
@@ -718,6 +726,8 @@ explain_tat_case_ids = args.explain_tat_case or []
 autoverification_mode = args.autoverify_mode
 autoverification_start_date = args.autoverify_start_date
 autoverification_enable_file = args.autoverify_enable_file
+miso_url = args.miso_url
+miso_key_file = args.miso_key_file
 
 if prometheus_url and not environment:
     argparser.error("--environment is required when specifying --prometheus-url")
@@ -727,14 +737,21 @@ if nabu_url:
         argparser.error("--nabu-key-file is required when specifying --nabu-url")
     if not nabu_archive_config_file:
         argparser.error("--nabu-archive-config-file is required when specifying --nabu-url")
-    nabu_key = read_nabu_key_file(nabu_key_file)
+    nabu_key = read_secret_file(nabu_key_file)
     archive_targets = nabu.read_archive_config(nabu_archive_config_file)
 
 if qcetl_metrics_file and not qcetl_dirs:
     argparser.error("--qcetl-dir is required when specifying --qcetl-metrics-file")
 
-if autoverification_mode == AutoverificationMode.ENABLED and not autoverification_enable_file:
-    argparser.error("--autoverify-enable-file is required when --autoverify-mode is 'enabled'")
+miso_key = None
+if autoverification_mode == AutoverificationMode.ENABLED:
+    if not autoverification_enable_file:
+        argparser.error("--autoverify-enable-file is required when --autoverify-mode is 'enabled'")
+    if not miso_url:
+        argparser.error("--miso-url is required when --autoverify-mode is 'enabled'")
+    if not miso_key_file:
+        argparser.error("--miso-key-file is required when --autoverify-mode is 'enabled'")
+    miso_key = read_secret_file(miso_key_file)
 
 os.makedirs(data_output_directory, exist_ok=True)
 
@@ -914,12 +931,6 @@ if nabu_url:
     add_archive_info(output_cases, nabu_url, nabu_key, archive_targets)
     print(f"Completed extraction from Nabu in {timeit.default_timer() - start_time:.1f}s")
 
-start_time = timeit.default_timer()
-for case in output_cases:
-    calculate_turnaround_times(case, tat_exempt_dates, preprocessed_runs_by_id,
-            explain=case.get_case_id() in explain_tat_case_ids)
-print(f"Completed TAT calculation in {timeit.default_timer() - start_time:.1f}s")
-
 if autoverification_mode != AutoverificationMode.DISABLED:
     if autoverification_enable_file and not os.path.isfile(autoverification_enable_file):
         app_metrics.autoverification_inhibited.set(1)
@@ -928,8 +939,14 @@ if autoverification_mode != AutoverificationMode.DISABLED:
         app_metrics.autoverification_inhibited.set(0)
         start_time = timeit.default_timer()
         autoverify_runs(autoverification_mode, autoverification_start_date, preprocessed_runs_by_id,
-                sample_ids_by_run, output_samples_by_id)
+                sample_ids_by_run, output_samples_by_id, data_output_directory, miso_url, miso_key)
         print(f"Completed autoverification in {timeit.default_timer() - start_time:.1f}s")
+
+start_time = timeit.default_timer()
+for case in output_cases:
+    calculate_turnaround_times(case, tat_exempt_dates, preprocessed_runs_by_id,
+            explain=case.get_case_id() in explain_tat_case_ids)
+print(f"Completed TAT calculation in {timeit.default_timer() - start_time:.1f}s")
     
 
 start_time = timeit.default_timer()

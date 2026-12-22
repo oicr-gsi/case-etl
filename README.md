@@ -19,6 +19,8 @@ Data files written by Case ETL include:
 - **run_samples_nocase.json**: list of run-library samples that are not involved in any case
 - **timestamp**: contains "WORKING" while data write is in progress, or the data timestamp in
   format `2022-06-03T11:41:00` otherwise
+- **autoverification.db**: SQLite database containing QC decisions and metric values used by
+  autoverification (if autoverification is enabled)
 
 ## Developer Setup
 
@@ -75,15 +77,22 @@ usage: case-etl [-h]
   --data-output-dir DATA_OUTPUT_DIR
   [--tat-exemptions-file TAT_EXEMPTIONS_FILE]
   [--explain-tat-case EXPLAIN_TAT_CASE]
+  [--autoverify-mode {disabled,dry-run,enabled}]
+  [--autoverify-start-date AUTOVERIFY_START_DATE]
+  [--autoverify-enable-file AUTOVERIFY_ENABLE_FILE]
+  [--miso-url MISO_URL]
+  [--miso-key-file MISO_KEY_FILE]
 
 options:
   -h, --help            show this help message and exit
   --pinery-url PINERY_URL
                         Pinery URL to retrieve LIMS data from
   --qcetl-metrics-file QCETL_METRICS_FILE
-                        JSON config file containing metric definitions for extraction from QC-ETL (default: None)
+                        JSON config file containing metric definitions for extraction from QC-ETL
+                        (default: None)
   --qcetl-dir QCETL_DIR
-                        QC-ETL directory to retrieve QC data from. If multiple are specified, they are used in the order specified to fill in any missing data (default: None)
+                        QC-ETL directory to retrieve QC data from. If multiple are specified, they
+                        are used in the order specified to fill in any missing data (default: None)
   --miso-db-config MISO_DB_CONFIG
                         Config file for MISO DB connection
   --nabu-url NABU_URL   Nabu URL to retrieve case sign-offs from (default: None)
@@ -94,13 +103,27 @@ options:
   --prometheus-url PROMETHEUS_URL
                         Prometheus Pushgateway URL for metrics (default: None)
   --environment {production,staging,development}
-                        Environment label for metrics (production/staging/development) (default: None)
+                        Environment label for metrics (production/staging/development) (default:
+                        None)
   --data-output-dir DATA_OUTPUT_DIR
                         Write data to this directory
   --tat-exemptions-file TAT_EXEMPTIONS_FILE
                         CSV file containing date ranges to omit from TAT calculation (default: None)
   --explain-tat-case EXPLAIN_TAT_CASE
                         Print a breakdown of TAT calculation for the specified case (default: None)
+  --autoverify-mode {disabled,dry-run,enabled}
+                        Automatically mark QC for runs and run-libraries (default: disabled)
+  --autoverify-start-date AUTOVERIFY_START_DATE
+                        Autoverification will not mark QC on any sequencing completed before this
+                        date (YYYY-MM-DD) (default: None)
+  --autoverify-enable-file AUTOVERIFY_ENABLE_FILE
+                        This file must exist for autoverification to proceed. Required if
+                        autoverification-mode is 'enabled' (default: None)
+  --miso-url MISO_URL   Base URL of MISO instance for autoverification signoffs. Required if
+                        autoverification-mode is 'enabled' (default: None)
+  --miso-key-file MISO_KEY_FILE
+                        File containing MISO API key for recording autoverification signoffs.
+                        Required if autoverification-mode is 'enabled' (default: None)
 ```
 
 ### MISO DB Config File
@@ -207,6 +230,16 @@ and the first one that provides a value is used.
   matches the accompanying `filter_value`
   - `filter_value`: Optional. See `filter_column`
 - `note`: Optional. Does nothing - just there for misc. documentation purposes
+
+### Autoverification requirements
+
+Autoverification uses some specific values, which must be present in MISO.
+
+- API key name: "Autoverification"
+- Run-item QC statuses:
+  - "Passed" (QC passed: yes)
+  - "Failed" (QC passed: no)
+  - "Top-up Required" (QC passed: not set)
 
 ## Usage examples
 

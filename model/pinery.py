@@ -427,10 +427,8 @@ class PreprocessedRun:
     percent_over_q30: float = None
     clusters_pf: int = None
     lanes: Dict[int, PreprocessedLane] = field(default_factory=dict)
-    metrics: Dict[str, SampleMetric] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        # metrics are omitted because they are intended for case-etl internal use only
         return {
             'id': self.id,
             'name': self.name,

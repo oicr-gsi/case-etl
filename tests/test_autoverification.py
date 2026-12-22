@@ -1,7 +1,7 @@
 from datetime import date
 from unittest.mock import patch
 from model.pinery import MetricLevel, PreprocessedPinerySample, PreprocessedRun, QcableType, SampleMetric, ThresholdType
-from processes.autoverification import AutoverificationMode, Decisions, _are_merge_samples, _make_decisions, autoverify_runs
+from processes.autoverification import AutoverificationMode, Decisions, RunWithSamples, _are_merge_samples, _make_decisions, autoverify_runs
 
 
 def test_abort_if_disabled():
@@ -10,10 +10,11 @@ def test_abort_if_disabled():
     add_metric(sample, 1, MetricLevel.RUN, True)
     add_metric(sample, 2, MetricLevel.SAMPLE, True)
     runs_by_id, sample_ids_by_run, samples_by_id = arrange_run_and_samples(run, [sample])
+    output_dir = ""
 
     with patch("processes.autoverification._process_signoffs") as mock_process:        
         autoverify_runs(AutoverificationMode.DISABLED, START_DATE, runs_by_id, sample_ids_by_run,
-                samples_by_id)
+                samples_by_id, output_dir)
         mock_process.assert_not_called()
 
 """
@@ -102,7 +103,7 @@ def test_run_no_metrics_on_some_samples():
 
     decisions = get_decisions(run, [sample1, sample2, sample3])
     assert len(decisions.passed_runs) == 1
-    assert run in decisions.passed_runs
+    assert_run_in(run, decisions.passed_runs)
     assert len(decisions.failed_runs) == 0
     assert len(decisions.passed_samples) == 1
     assert sample1 in decisions.passed_samples
@@ -221,7 +222,7 @@ def test_passing_run_passing_sample():
 
     decisions = get_decisions(run, [sample])
     assert len(decisions.passed_runs) == 1
-    assert run in decisions.passed_runs
+    assert_run_in(run, decisions.passed_runs)
     assert len(decisions.failed_runs) == 0
     assert len(decisions.passed_samples) == 1
     assert sample in decisions.passed_samples
@@ -242,7 +243,7 @@ def test_failing_run_passing_samples():
     decisions = get_decisions(run, [sample1, sample2])
     assert len(decisions.passed_runs) == 0
     assert len(decisions.failed_runs) == 1
-    assert run in decisions.failed_runs
+    assert_run_in(run, decisions.failed_runs)
     assert len(decisions.passed_samples) == 0
     assert len(decisions.failed_samples) == 0
     assert len(decisions.topup_samples) == 0
@@ -271,7 +272,7 @@ def test_passing_run_failing_sample():
 
     decisions = get_decisions(run, [sample])
     assert len(decisions.passed_runs) == 1
-    assert run in decisions.passed_runs
+    assert_run_in(run, decisions.passed_runs)
     assert len(decisions.failed_runs) == 0
     assert len(decisions.passed_samples) == 0
     assert len(decisions.failed_samples) == 1
@@ -687,3 +688,6 @@ def add_metric(sample: PreprocessedPinerySample, metric_number: int, metric_leve
             top_up=top_up, preliminary=preliminary)
     metric.qc_passed = qc_passed
     sample.metrics[metric.name] = metric
+
+def assert_run_in(run: PreprocessedRun, items: list[RunWithSamples]):
+    assert any(x.run == run for x in items)
